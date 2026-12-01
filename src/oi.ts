@@ -2,11 +2,16 @@ import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, win32 } from "node:path";
 
-import { acpTranscript, cliVersion, findCli, openSessionStore, runAcp } from "@theopenbee/engine-sdk";
-import type { Engine } from "@theopenbee/engine-sdk";
+import { acpTranscript, cliVersion, execCli, findCli, log, openSessionStore, runAcp } from "@theopenbee/engine-sdk";
+import type { Engine, ModelInfo, SessionStore, TokenUsage } from "@theopenbee/engine-sdk";
 
 export const MIN_VERSION = "0.1.15";
 const BASE_ENV = { OI_NO_UPDATE: "1" };
+const MODELS_TIMEOUT_MS = 20_000;
+const EXPORT_TIMEOUT_MS = 20_000;
+const EXPORT_CONCURRENCY = 8;
+const USAGE_BUDGET_MS = 50_000;
+const MAX_BUFFER = 512 * 1024 * 1024;
 const VERSION = String(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version);
 
 type JsonObject = Record<string, unknown>;
@@ -93,6 +98,114 @@ export function oiDiff(name: string, rawInput: unknown): string | undefined {
   return lines.length > 0 ? lines.join("\n") : undefined;
 }
 
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function count(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function lastLine(text: string): string {
+  return text.trim().split(/\r?\n/).pop()?.trim() ?? "";
+}
+
+function oi(command: string, args: string[], timeout: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execCli(
+      command,
+      args,
+      { timeout, killSignal: "SIGKILL", maxBuffer: MAX_BUFFER, windowsHide: true, env: { ...process.env, ...BASE_ENV } },
+      (err, stdout, stderr) => {
+        if (err) reject(new Error(lastLine(String(stderr)) || errorMessage(err)));
+        else resolve(String(stdout));
+      },
+    );
+  });
+}
+
+export function parseModels(output: string): ModelInfo[] {
+  const lines = output.split(/\r?\n/);
+  const header = lines.findIndex((line) => line.trimStart().startsWith("MODEL"));
+  return lines
+    .slice(header + 1)
+    .map((line) => line.trim().split(/\s+/)[0] ?? "")
+    .filter((id) => id !== "")
+    .map((id) => ({ id }));
+}
+
+function eventModel(payload: JsonObject): string {
+  const src = typeof payload.src === "string" ? payload.src : "";
+  const ref = src.includes("|") ? src.slice(src.indexOf("|") + 1) : "";
+  if (ref !== "") return ref;
+  return typeof payload.model === "string" ? payload.model : "";
+}
+
+export function sessionUsage(exported: unknown): TokenUsage[] {
+  if (!isObject(exported)) return [];
+  const byModel = new Map<string, TokenUsage>();
+  const lists = [exported.events, ...(Array.isArray(exported.children) ? exported.children.map((c) => (isObject(c) ? c.events : undefined)) : [])];
+  for (const events of lists) {
+    if (!Array.isArray(events)) continue;
+    let model = "";
+    for (const event of events) {
+      if (!isObject(event) || !isObject(event.payload)) continue;
+      if (event.kind !== "assistant" && event.kind !== "compaction") continue;
+      if (event.kind === "assistant") model = eventModel(event.payload) || model;
+      const usage = isObject(event.payload.usage) ? event.payload.usage : {};
+      const cacheRead = count(usage.cache_read_input_tokens);
+      const cacheWrite = count(usage.cache_creation_input_tokens);
+      let total = byModel.get(model);
+      if (!total) {
+        total = { model, input_tokens: 0, output_tokens: 0, cache_creation_tokens: 0, cache_read_tokens: 0 };
+        byModel.set(model, total);
+      }
+      total.input_tokens += Math.max(0, count(usage.input_tokens) - cacheRead - cacheWrite);
+      total.output_tokens += count(usage.output_tokens);
+      total.cache_creation_tokens += cacheWrite;
+      total.cache_read_tokens += cacheRead;
+    }
+  }
+  return [...byModel.values()];
+}
+
+export async function collectUsage(
+  command: string,
+  store: SessionStore,
+  sessionIds: string[],
+  options: { concurrency?: number; budgetMs?: number } = {},
+): Promise<Record<string, TokenUsage[]>> {
+  const jobs = [...new Set(sessionIds)].flatMap((id) => {
+    const oiId = store.get(id);
+    return oiId === undefined ? [] : [{ id, oiId }];
+  });
+  const deadline = Date.now() + (options.budgetMs ?? USAGE_BUDGET_MS);
+  const found: Record<string, TokenUsage[]> = {};
+  let skipped = 0;
+  let next = 0;
+  const work = async () => {
+    while (next < jobs.length) {
+      const job = jobs[next++];
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        skipped++;
+        continue;
+      }
+      try {
+        const exported = JSON.parse(await oi(command, ["checkpoint", "export", job.oiId], Math.min(EXPORT_TIMEOUT_MS, remaining)));
+        found[job.id] = sessionUsage(exported);
+      } catch (err) {
+        const message = errorMessage(err);
+        if (!message.includes("NoSession")) log.warn(`export oi session ${job.oiId} failed: ${message}`);
+      }
+    }
+  };
+  const workers = Math.max(1, Math.min(options.concurrency ?? EXPORT_CONCURRENCY, jobs.length));
+  await Promise.all(Array.from({ length: workers }, work));
+  if (skipped > 0) log.warn(`usage ran out of time, ${skipped} sessions were not read`);
+  return Object.fromEntries(jobs.filter((job) => found[job.id]).map((job) => [job.id, found[job.id]]));
+}
+
 export const engine: Engine = {
   async check(req) {
     const path = findOi(req.config);
@@ -123,8 +236,12 @@ export const engine: Engine = {
     });
   },
 
-  async usage() {
-    return {};
+  async usage(req) {
+    return collectUsage(findOi(req.config), openSessionStore(join(req.state_dir, "sessions")), req.params.session_ids ?? []);
+  },
+
+  async models(req) {
+    return parseModels(await oi(findOi(req.config), ["models"], MODELS_TIMEOUT_MS));
   },
 
   async transcript(req) {
