@@ -129,6 +129,7 @@ export function parseModels(output: string): ModelInfo[] {
   const header = lines.findIndex((line) => line.trimStart().startsWith("MODEL"));
   return lines
     .slice(header + 1)
+    .filter((line) => !line.includes("(no key)"))
     .map((line) => line.trim().split(/\s+/)[0] ?? "")
     .filter((id) => id !== "")
     .map((id) => ({ id }));

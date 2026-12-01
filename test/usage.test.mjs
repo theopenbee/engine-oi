@@ -16,6 +16,7 @@ const TABLE = [
   "deepseek/deepseek-v4-pro                       openai-completions        1M     384k        0.43/0.87  ★",
   "",
   "anthropic/claude-opus-5-5                      anthropic-messages      200k      64k       5.00/25.00  ",
+  "anthropic/claude-haiku-5-5                     anthropic-messages       1.0M   128.0k        0.10/0.50  reasoning images (no key) ← current",
   "",
 ].join("\n");
 
@@ -43,7 +44,7 @@ const EXPORT = {
   blobs: {},
 };
 
-test("parseModels reads the first column after the header", () => {
+test("parseModels reads the first column after the header, skipping models without a key", () => {
   assert.deepEqual(parseModels(TABLE), [
     { id: "deepseek/deepseek-v4-flash" },
     { id: "deepseek/deepseek-v4-pro" },
