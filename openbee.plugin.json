@@ -1,0 +1,17 @@
+{
+  "protocol_version": 1,
+  "type": "engine",
+  "id": "oi",
+  "name": { "en": "oi", "zh": "oi" },
+  "description": { "en": "Runs tasks with oi", "zh": "用 oi 执行任务" },
+  "command": ["node", "dist/index.js"],
+  "icon": "icon.svg",
+  "config": [
+    {
+      "key": "path",
+      "type": "string",
+      "label": { "en": "oi path", "zh": "oi 路径" },
+      "help": { "en": "Leave empty to use oi on PATH or in ~/.local/bin", "zh": "留空则使用 PATH 或 ~/.local/bin 里的 oi" }
+    }
+  ]
+}
