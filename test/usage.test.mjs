@@ -58,6 +58,17 @@ test("sessionUsage sums per model without counting cache twice", () => {
     { model: "deepseek/deepseek-v4-flash", input_tokens: 500, output_tokens: 100, cache_creation_tokens: 100, cache_read_tokens: 1100 },
     { model: "deepseek-v4-pro", input_tokens: 500, output_tokens: 10, cache_creation_tokens: 0, cache_read_tokens: 0 },
   ]);
+  const mixed = {
+    events: [
+      assistant("openai-completions|deepseek/deepseek-v4-pro", "deepseek-v4-pro", { input_tokens: 10, output_tokens: 1 }),
+      assistant(undefined, "deepseek-v4-pro", { input_tokens: 5, output_tokens: 1 }),
+      assistant(undefined, "mystery", { input_tokens: 3, output_tokens: 1 }),
+    ],
+  };
+  assert.deepEqual(sessionUsage(mixed), [
+    { model: "deepseek/deepseek-v4-pro", input_tokens: 15, output_tokens: 2, cache_creation_tokens: 0, cache_read_tokens: 0 },
+    { model: "mystery", input_tokens: 3, output_tokens: 1, cache_creation_tokens: 0, cache_read_tokens: 0 },
+  ]);
   const compactionFirst = { events: [{ kind: "compaction", payload: { usage: { input_tokens: 7, output_tokens: 1 } } }] };
   assert.deepEqual(sessionUsage(compactionFirst), [{ model: "", input_tokens: 7, output_tokens: 1, cache_creation_tokens: 0, cache_read_tokens: 0 }]);
   assert.deepEqual(sessionUsage({}), []);

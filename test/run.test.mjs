@@ -111,8 +111,12 @@ test("run drives oi rpc and keeps the session", { skip: !posix }, async () => {
   assert.equal(readFileSync(join(dir, "state", "sessions", SESSION), "utf8"), "s_oi_1");
 
   const transcript = await call(request("transcript", { log_path: logPath }), env);
-  assert.deepEqual(transcript.response.result.steps, [
-    { type: "tool", kind: "edit", name: "edit", summary: "a.txt", diff: "-x\n+y", output: "edited", status: "done", duration_ms: transcript.response.result.steps[0].duration_ms },
+  const [tool, ...rest] = transcript.response.result.steps;
+  assert.equal(typeof tool.duration_ms, "number");
+  assert.ok(tool.duration_ms >= 0);
+  delete tool.duration_ms;
+  assert.deepEqual([tool, ...rest], [
+    { type: "tool", kind: "edit", name: "edit", summary: "a.txt", diff: "-x\n+y", output: "edited", status: "done" },
     { type: "text", text: "hi there" },
   ]);
 });

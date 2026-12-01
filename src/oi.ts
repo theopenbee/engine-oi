@@ -135,24 +135,38 @@ export function parseModels(output: string): ModelInfo[] {
     .map((id) => ({ id }));
 }
 
-function eventModel(payload: JsonObject): string {
+function srcRef(payload: JsonObject): string {
   const src = typeof payload.src === "string" ? payload.src : "";
-  const ref = src.includes("|") ? src.slice(src.indexOf("|") + 1) : "";
+  return src.includes("|") ? src.slice(src.indexOf("|") + 1) : "";
+}
+
+function eventModel(payload: JsonObject, refs: Set<string>): string {
+  const ref = srcRef(payload);
   if (ref !== "") return ref;
-  return typeof payload.model === "string" ? payload.model : "";
+  const bare = typeof payload.model === "string" ? payload.model : "";
+  if (bare === "") return "";
+  const match = [...refs].filter((r) => r.endsWith("/" + bare));
+  return match.length === 1 ? match[0] : bare;
 }
 
 export function sessionUsage(exported: unknown): TokenUsage[] {
   if (!isObject(exported)) return [];
   const byModel = new Map<string, TokenUsage>();
   const lists = [exported.events, ...(Array.isArray(exported.children) ? exported.children.map((c) => (isObject(c) ? c.events : undefined)) : [])];
+  const refs = new Set<string>();
+  for (const events of lists) {
+    if (!Array.isArray(events)) continue;
+    for (const event of events) {
+      if (isObject(event) && event.kind === "assistant" && isObject(event.payload) && srcRef(event.payload) !== "") refs.add(srcRef(event.payload));
+    }
+  }
   for (const events of lists) {
     if (!Array.isArray(events)) continue;
     let model = "";
     for (const event of events) {
       if (!isObject(event) || !isObject(event.payload)) continue;
       if (event.kind !== "assistant" && event.kind !== "compaction") continue;
-      if (event.kind === "assistant") model = eventModel(event.payload) || model;
+      if (event.kind === "assistant") model = eventModel(event.payload, refs) || model;
       const usage = isObject(event.payload.usage) ? event.payload.usage : {};
       const cacheRead = count(usage.cache_read_input_tokens);
       const cacheWrite = count(usage.cache_creation_input_tokens);
